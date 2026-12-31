@@ -151,7 +151,7 @@ function renderQueue(){
     '<div class="labels job">'+titles.map(t=>'<span>'+t+'</span>').join('')+'</div><div id="jobs">'+order.map((id,i)=>{
        const r=s.tasks[id-1], late=runs.manual.finish[id-1]>r[2];
        return '<div class="job line" draggable="true" data-job="'+id+'"><button class="task" data-action="edit-'+id+'" title="'+L('Edit','编辑')+' T'+id+'"><i class="grip"></i><b style="background:'+tint(id)+'">T'+id+'</b></button>'+
-          r.map((x,j)=>btn('edit-'+id,L('Edit','编辑')+' T'+id+' · '+titles[j]+' '+x,x,'number '+(j===2&&late?'late':''))).join('')+
+          r.map((x,j)=>btn('edit-'+id,L('Edit','编辑')+' T'+id+' · '+titles[j+1]+' '+x,x,'number '+(j===2&&late?'late':''))).join('')+
           '<span class="move">'+btn('up-'+id,L('Move up','上移')+' T'+id,I('up'),'bare',i?'':'disabled')+
           btn('down-'+id,L('Move down','下移')+' T'+id,I('down'),'bare',i===order.length-1?'disabled':'')+'</span></div>'
      }).join('')+'</div><div class="queuefoot">'+btn('add',L('Add job','添加任务'),I('plus')+L('Add job','添加任务'),'add',s.tasks.length>=40?'disabled':'')+
@@ -239,7 +239,7 @@ function syncClock(){
     callout.className='info';
     callout.textContent=L('Tick '+pos+' → '+(pos+1)+'  ·  Running ','第 '+pos+' → '+(pos+1)+' 拍  ·  执行 ')+(next.map(i=>'T'+i).join(', ')||L('None','空闲'))+L('  ·  ','  ·  ')+r.finish.filter(x=>x<=pos).length+L(' finished',' 项已结束');
   }else if(missed.length){
-    const list=missed.slice(0,4).map(i=>'T'+i).join(', ')+(missed.length>4?'…':'');
+    const list=missed.slice(0,4).map(i=>'T'+i).join(L(', ','、'))+(missed.length>4?'…':'');
     const id=missed[0];
     callout.innerHTML='<span class="stripe"></span><span><b>'+list+'</b> '+L('late. T'+id+' finishes at '+r.finish[id-1]+', due at '+s.tasks[id-1][2]+'.','超时。T'+id+' 在第 '+r.finish[id-1]+' 拍完成，截止为第 '+s.tasks[id-1][2]+' 拍。')+'</span>';
   }else{
@@ -250,7 +250,7 @@ function syncClock(){
     b.classList.toggle('dim',!!focusJob&&+b.dataset.ref!==focusJob);
   });
   $('events').innerHTML=s.changes.map((c,i)=>btn('remove-'+i,L('Remove change at ','移除干预 · ')+c.at,
-    't'+c.at+' · '+[c.cpu?c.cpu+L(' cores',' 核'):'',c.order?L('Priority','改顺序'):''].filter(Boolean).join(' + ')+I('close'),'small')).join('');
+    't'+c.at+' · '+[c.cpu?c.cpu+L(c.cpu===1?' core':' cores',' 核'):'',c.order?L('Priority','改顺序'):''].filter(Boolean).join(' + ')+I('close'),'small')).join('');
 }
 function renderCompare(){
   $('compare').innerHTML='<div class="row"><h2>'+L('Race the algorithms','和算法比一场')+'</h2><span class="small">'+L('Select a row to replay','点选一行回放')+'</span></div>'+
@@ -276,7 +276,7 @@ function renderArchive(){
   const selects=(name,list,selected)=>'<select id="'+name+'" aria-label="'+(name==='oldPolicy'?'2016':'2026')+'">'+list.map(a=>opt(a,a.toUpperCase(),selected)).join('')+'</select>';
   const intro=L('The 2016 Java code ran again on all 20 original files. Pick a case to compare the archived rules with a preemptive scheduler.','我用 2016 年仓库里的 Java 代码重新跑了 20 组原始数据。选一关，对比旧规则与允许抢占的新算法。');
   const note=s.id===15&&oldPolicy==='LLF'&&newPolicy==='llf'?
-    L('At tick 4, T3 and T4 each have one tick left. T5 and T6 are due at tick 5. Modern LLF pauses the long jobs, finishes the short ones, then resumes T3 and T4. The Java run committed to the long jobs and rejected T5.','到第 4 拍，T3、T4 各剩一拍，T5、T6 却必须在第 5 拍结束前完成。新版 LLF 先暂停长任务，完成两项短任务，再恢复长任务。旧版把长任务一路排到第 5 拍，排不进 T5。'):
+    L('At tick 4, T3 and T4 each have one tick left. T5 and T6 are due at tick 5. Modern LLF pauses the long jobs, finishes the short ones, then resumes T3 and T4. The Java run committed to the long jobs and rejected T5.','到第 4 拍，T3、T4 各剩一拍，T5、T6 却必须在第 5 拍结束时或之前完成。新版 LLF 先暂停长任务，完成两项短任务，再恢复长任务。旧版把长任务一路排到第 5 拍，排不进 T5。'):
     L('The archived scheduler sorts once, then assigns jobs in rotation. Algorithm A also tries swapping a previously placed job. The newer EDF and LLF reconsider priorities as jobs arrive.','旧程序先排序，再轮流给各核心分配任务。算法 A 还尝试与已排的任务交换。新版 EDF 和 LLF 会随任务到达重新决定优先级。');
   $('archive').innerHTML='<div class="kicker">2016 &nbsp; → &nbsp; 2026</div><div class="row"><h2>'+L('Same input, ten years apart.','同一组数据，十年之后。')+'</h2><a class="small" href="'+origin2016+'" target="_blank" rel="noopener">'+L('Original Java ↗','原始 Java ↗')+'</a></div><p>'+intro+'</p>'+
     '<div class="cases">'+Object.keys(Archive).map(i=>btn('case-'+i,L('Case ','关卡 ')+i,pad(i),s.id==i?'current':'','aria-pressed="'+(s.id==i)+'"')).join('')+'</div>'+
@@ -412,7 +412,14 @@ document.addEventListener('click',e=>{
   e.preventDefault();
   const [action,key]=control.dataset.action.split('-'),i=+key;
   switch(action){
-    case 'lang': zh=!zh;render();break;
+    case 'lang':
+      zh=!zh;
+      if(location.protocol.startsWith('http')){
+        const url=new URL(location.href);
+        url.searchParams.set('lang',zh?'zh':'en');
+        history.replaceState(null,'',url);
+      }
+      render();break;
     case 'help':help();break;
     case 'close':$('box').close();break;
     case 'history':go('archive');break;

@@ -224,7 +224,7 @@ dialog input[type=number],dialog select,textarea{padding:9px 12px;border-radius:
  .job.labels{font-size:10px;letter-spacing:0;padding:5px 0}
  #jobs{max-height:241px}
  .task{gap:6px;font-size:13px}
- .grip{width:18px;height:30px;background-position:3px 3px}
+ .grip{width:18px;height:30px;background-position:3px 3px;clip-path:inset(0 2px)}
  .number{font-size:14px}
  .task b{min-width:39px;padding:5px}
  .viewport{padding:35px 15px 17px 40px}
