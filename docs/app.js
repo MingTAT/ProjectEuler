@@ -28,17 +28,114 @@ const I = k => '<svg class="icon" viewBox="0 0 24 24" stroke-width="2" fill="'+(
 function btn(action,title,html,cls='',extra=''){
   return '<button type="button" data-action="'+action+'" title="'+title+'" aria-label="'+title+'" class="'+cls+'" '+extra+'>'+html+'</button>';
 }
-const policies = ['manual','edf','llf','fcfs','sjf','rr'];
-const label = p=>p==='manual'?L('Your queue','你的队列'):p.toUpperCase();
+const policies = ['manual','edf','llf','fcfs','sjf','rr','custom'];
+const label = p=>p==='manual'?L('Your queue','你的队列'):p==='custom'?L('Custom','自定义'):p.toUpperCase();
 const detail = p=>({
   manual:L('First ready job in your order','按你排的先后顺序选择已到达任务'),
   edf:L('Earliest deadline first','截止时间最早的优先'),
   llf:L('Least time to spare first','剩余宽裕时间最少的优先'),
   fcfs:L('First come, first served','先到先服务'),
   sjf:L('Shortest job first','短任务优先'),
-  rr:L('Round robin · '+s.q+' ticks per turn','轮流执行，每轮 '+s.q+' 拍')
+  rr:L('Round robin · '+s.q+' ticks per turn','轮流执行，每轮 '+s.q+' 拍'),
+  custom:L('Slack / work / wait · ','宽裕 / 耗时 / 等待 · ')+s.w.join(' / ')
 })[p];
 let s, runs, pos=0, timer=null, speed=1, focusJob=null, undoStack=[], oldPolicy='LLF', newPolicy='llf';
+// A pin belongs to the active tab. The stable job keys are deliberately absent
+// from shared links. A deletion may renumber a job without changing its identity.
+let pin=null,jobKeys=[],addedCount=0,displayedRun=null;
+const caseKeys=()=>s.tasks.map((_,i)=>s.id+'-'+(i+1));
+function snapshot(){
+  const result=runs[s.p];
+  const jobs=s.tasks.map(([arrival,work,due],i)=>({
+    key:jobKeys[i],id:i+1,arrival,work,due,finish:result.finish[i]
+  }));
+  return {plan:JSON.stringify(s),id:s.id,cores:s.cpu,policy:s.p,jobs,weights:s.w.slice(),
+    onTime:result.onTime,span:result.makespan,
+    wait:jobs.reduce((n,j)=>n+j.finish-j.arrival-j.work,0)};
+}
+function pairJobs(left,right){
+  const keys=new Set([...left.jobs,...right.jobs].map(j=>j.key));
+  return Array.from(keys,key=>{
+    const a=left.jobs.find(j=>j.key===key),b=right.jobs.find(j=>j.key===key);
+    const changed=a&&b&&(a.arrival!==b.arrival||a.work!==b.work||a.due!==b.due);
+    return {a,b,changed,diff:a&&b&&!changed?b.finish-a.finish:null};
+  });
+}
+function renderPin(){
+  const section=$('baseline');
+  const action=(code,en,cn,style='compact')=>btn(code,L(en,cn),L(en,cn),style);
+  const title=L('Two timelines','平行时间轴');
+  if(!pin){
+    section.innerHTML='<div class="pinstrip"><div><h2>'+title+'</h2><p>'+
+      L('Pin a plan, then try another order or policy. Compare every finish time.','固定一个方案，再换顺序或策略，逐项对比完成时间。')+
+      '</p></div>'+action('pin','Pin this plan','固定当前方案','primary')+'</div>';
+    return;
+  }
+  const now=snapshot(),sameCase=now.id===pin.id;
+  const diff=x=>(x>0?'+':'')+x;
+  const summary=(r,who)=>'<div class="pinresult"><span class="kicker">'+who+' · '+
+    L('CASE ','关卡 ')+pad(r.id)+' · '+label(r.policy)+(r.policy==='custom'?' '+r.weights.join('/'):'')+'</span><div><b>'+r.onTime+'/'+r.jobs.length+'</b> '+L('on time','准时')+
+    ' &nbsp; <b>'+r.wait+'</b> '+L('total wait','总等待')+' &nbsp; <b>'+r.span+'</b> '+L('ticks','总拍数')+'</div></div>';
+  const job=j=>j?'T'+j.id:'—';
+  const end=j=>j?'<span class="'+(j.finish>j.due?'bad':'good')+'">'+j.finish+' / '+j.due+(j.finish>j.due?' !':'')+'</span>':'—';
+  const row=({a,b,changed,diff:d})=>'<tr><td>'+(a&&b&&a.id===b.id?job(a):job(a)+' → '+job(b))+'</td><td>'+end(a)+'</td><td>'+end(b)+'</td><td>'+
+    (!a?L('Added','新增'):!b?L('Removed','已移除'):changed?L('Edited','已修改'):diff(d))+'</td></tr>';
+  const items=sameCase?pairJobs(pin,now):[];
+  const matched=sameCase&&items.every(j=>j.diff!==null);
+  const note=!sameCase?L('Different cases. Select case '+pad(pin.id)+' or restore your pin to compare jobs.','关卡不同。请切换到关卡 '+pad(pin.id)+' 或恢复固定方案来对比任务。'):
+    !matched?L('The workload changed. Deltas are shown only for unchanged jobs.','任务有变化。仅为未修改的任务计算时间差。'):
+    L('Current minus pinned','当前减固定')+' · '+L('On time ','准时 ')+diff(now.onTime-pin.onTime)+' · '+L('Total wait ','总等待 ')+diff(now.wait-pin.wait);
+  section.innerHTML='<div class="pinstrip"><h2>'+title+'</h2><div class="pinbuttons">'+
+    action('restore','Restore','恢复原方案')+action('pin','Replace pin','重新固定')+
+    action('unpin','Unpin','取消固定','plain')+'</div></div><div class="pinpair">'+
+    summary(pin,L('Pinned','固定'))+summary(now,L('Current','当前'))+
+    '</div><p>'+note+'</p>'+(sameCase?'<div class="matrix"><table><thead><tr>'+
+    [L('Job','任务'),L('Pinned','固定'),L('Current','当前'),L('Δ finish','完成差')].map(x=>'<th scope="col">'+x+'</th>').join('')+
+    '</tr></thead><tbody>'+items.map(row).join('')+'</tbody></table></div><p class="small">'+
+    L('Finish / deadline in ticks. ! marks a late job. Negative deltas finish earlier.','表格为完成拍数 / 截止拍数，! 表示超时。负数表示提前。')+'</p>':'')+
+    '<p class="small">'+L('The pin stays in this tab until reload and is omitted from shared links.','固定方案仅保留至页面刷新，不包含在分享链接中。')+'</p>';
+}
+// One revolution = one complete plan. Draw actual job segments and keep the
+// sweep hand in sync with the transport instead of using a decorative timer.
+function renderDial(r){
+  if(r!==displayedRun){
+    const n=Math.max(1,...r.ticks.map(row=>row.length));
+    const seq=(n,fn)=>Array.from({length:n},(_,i)=>fn(i)).join('');
+    const point=(t,radius)=>[radius*Math.sin(2*Math.PI*t/r.makespan),-radius*Math.cos(2*Math.PI*t/r.makespan)].map(x=>x.toFixed(3)).join(' ');
+    const tracks=seq(n,k=>{
+      const step=Math.min(17,53/n),radius=78-k*step;
+      let svg='<circle r="'+radius+'" stroke="#375258" stroke-width="'+(step*.75)+'"/>';
+      for(let start=0;start<r.makespan;){
+        const task=r.ticks[start][k];let end=start+1;
+        while(end<r.makespan&&r.ticks[end][k]===task)end++;
+        if(task){
+          const pad=Math.min(.07,r.makespan*.003);
+          const span=end-start-2*pad;
+          svg+='<path d="M'+point(start+pad,radius)+'A'+radius+' '+radius+' 0 '+(span>r.makespan/2?1:0)+' 1 '+point(end-pad,radius)+'" stroke="'+tint(task)+'" stroke-width="'+(step*.75)+'"/>';
+        }
+        start=end;
+      }
+      return svg;
+    });
+    $('dial').innerHTML=`<svg viewBox="0 0 470 224" fill="none" aria-hidden="true">
+      <defs><radialGradient id="halo"><stop stop-color="#63dbbf" stop-opacity=".28"/><stop offset="1" stop-color="#68bfba" stop-opacity="0"/></radialGradient></defs>
+      ${seq(106,i=>`<circle cx="${i*67%462}" cy="${(i*29+i*i*3)%222}" r="${.32+(i%10)/11}" fill="#e2ffef" opacity="${.25+i%4/9}"/>`)}
+      <g transform="translate(264 112)">
+      <ellipse rx="193" ry="113" fill="url(#halo)"/>
+      <g stroke-width=".7"><ellipse rx="190" ry="44" transform="rotate(-17)" stroke="#91c5b8" opacity=".48"/>
+      <ellipse rx="202" ry="49" transform="rotate(12)" stroke="#f5b27d" opacity=".64"/>
+      <circle cx="172" cy="60" r="4" fill="#ffbb86"/>
+      <circle r="103" stroke="#80b1ad" stroke-dasharray="170 6 121 36"/>
+      ${seq(60,i=>`<path d="M0 -99v${i%5?4:9}" transform="rotate(${6*i})" stroke="${i%5?'#759997':'#ffd0a4'}"/>`)}</g>
+      <circle r="87" fill="#0b222b"/>${tracks}
+      <g id="dial-hand"><path d="M0 0V-92" stroke="#fff2cf" stroke-width="1.6"/><circle cy="-92" r="3.8" fill="#ffb887"/></g>
+      <circle r="7" fill="#e6b888"/><circle r="3" fill="#143b40"/>
+      </g></svg>`;
+    displayedRun=r;
+  }
+  $('dial-hand').setAttribute('transform','rotate('+(360*pos/r.makespan)+')');
+}
+
 let tipTimer;
 function say(msg){
   clearTimeout(tipTimer); $('toast').textContent=msg; $('toast').className='show';
@@ -46,34 +143,39 @@ function say(msg){
 }
 function fresh(id){
   const a=Archive[id];
-  return {id,cpu:a.cpu,tasks:a.tasks.map(r=>r.slice()),order:ids(a.tasks),changes:[],p:'manual',pre:true,q:2};
+  return {id,cpu:a.cpu,tasks:a.tasks.map(r=>r.slice()),order:ids(a.tasks),changes:[],p:'manual',pre:true,q:2,w:[...Scheduler.defaultWeights]};
 }
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 function original(){return same(s.tasks,Archive[s.id].tasks) && s.cpu===Archive[s.id].cpu && !s.changes.some(c=>c.cpu)}
 function loadHash(){
   const h=new URLSearchParams(location.hash.slice(1));
+  pin=null;undoStack=[];
   s=fresh(valid(+h.get('case'),1,20)?+h.get('case'):15);
+  jobKeys=caseKeys();
   if(!h.has('run')) return;
   try{
     const raw=h.get('run');
     if(raw.length>10000) throw Error();
     const x=JSON.parse(raw);
+    if(x.w===undefined)x.w=[...Scheduler.defaultWeights];
+    if(!Scheduler.validWeights(x.w))throw Error();
     const checkOrder=o=>Array.isArray(o)&&o.length===x.tasks.length&&new Set(o).size===o.length&&o.every(i=>valid(i,1,o.length));
     if(!valid(x.id,1,20)||!valid(x.cpu,1,12)||!valid(x.q,1,10)||typeof x.pre!=='boolean'||
        !policies.includes(x.p)||!Array.isArray(x.tasks)||!valid(x.tasks.length,1,40)||
        !x.tasks.every(r=>Array.isArray(r)&&r.length===3&&valid(r[0],0,99)&&valid(r[1],1,40)&&valid(r[2],1,160))||
        !checkOrder(x.order)||!Array.isArray(x.changes)||x.changes.length>30||
        !x.changes.every(c=>valid(c.at,0,1800)&&(c.order===undefined||checkOrder(c.order))&&(c.cpu===undefined||valid(c.cpu,1,12)))) throw Error();
-    s={id:x.id,cpu:x.cpu,tasks:x.tasks,q:x.q,pre:x.pre,p:x.p,order:x.order,changes:x.changes.map(({at,cpu,order})=>({at,cpu,order}))};
+    s={id:x.id,cpu:x.cpu,tasks:x.tasks,q:x.q,pre:x.pre,p:x.p,w:x.w,order:x.order,changes:x.changes.map(({at,cpu,order})=>({at,cpu,order}))};
+    jobKeys=caseKeys();
   }catch{say(L('Invalid link. Showing the original case.','链接无效，已载入原始关卡。'))}
 }
 function compute(){
   runs=Object.fromEntries(policies.map(p=>[p,Scheduler.run(s.tasks,s.cpu,p,
-      {order:s.order,quantum:s.q,changes:s.changes,preempt:s.pre})]));
+      {order:s.order,quantum:s.q,changes:s.changes,preempt:s.pre,weights:s.w})]));
 }
 function stop(){clearInterval(timer);timer=null}
 function remember(){
-  undoStack.push(JSON.stringify(s));
+  undoStack.push(JSON.stringify({s,jobKeys}));
   if(undoStack.length>60)undoStack.shift();
 }
 function commit(fn,keepTime=false){
@@ -113,7 +215,7 @@ function roomForEvent(){
   say(L('30 events reached. Reset or undo a change.','最多 30 个事件，请重置或撤销。'));return false;
 }
 function selectCase(id){
-  commit(()=>{s=fresh(id);oldPolicy=Archive[id].LLF.ok&&!Archive[id].EDF.ok?'EDF':'LLF';newPolicy=oldPolicy.toLowerCase()});
+  commit(()=>{s=fresh(id);jobKeys=caseKeys();oldPolicy=Archive[id].LLF.ok&&!Archive[id].EDF.ok?'EDF':'LLF';newPolicy=oldPolicy.toLowerCase()});
 }
 function render(){
   compute();
@@ -139,7 +241,7 @@ function render(){
     (!original()?'<span class="small custom">'+L('Edited','已修改')+'</span>':'')+'</div><div class="tools">'+
     btn('undo',L('Undo','撤销'),I('prev')+L('Undo','撤销'),'compact undo',undoStack.length?'':'disabled')+
     control('hint',L('Hint','提示'),'bulb')+control('reset',L('Reset','重置'),'reset')+control('share',L('Share','分享'),'link','share')+'</div>';
-  renderQueue();renderPlot();renderCompare();renderArchive();
+  renderQueue();renderPlot();renderPin();renderCompare();renderArchive();
   $('footer').innerHTML='<span>TimeLab &nbsp; / &nbsp; MingTAT</span><a href="'+repo+'">'+L('View source ↗','源代码 ↗')+'</a>';
 }
 function renderQueue(){
@@ -215,6 +317,7 @@ function renderPlot(){
 }
 function syncClock(){
   const r=runs[s.p];
+  renderDial(r);
   $('clock').textContent=pos+' / '+r.makespan;
   $('seek').value=pos;
   $('cursor').style.left=pct(pos,r.makespan);
@@ -253,6 +356,8 @@ function syncClock(){
     't'+c.at+' · '+[c.cpu?c.cpu+L(c.cpu===1?' core':' cores',' 核'):'',c.order?L('Priority','改顺序'):''].filter(Boolean).join(' + ')+I('close'),'small')).join('');
 }
 function renderCompare(){
+  const race=policies.slice(1).map(p=>runs.manual.onTime-runs[p].onTime);
+  const wins=race.filter(d=>d>0).length,ties=race.filter(d=>d===0).length,losses=race.length-wins-ties;
   $('compare').innerHTML='<div class="row"><h2>'+L('Race the algorithms','和算法比一场')+'</h2><span class="small">'+L('Select a row to replay','点选一行回放')+'</span></div>'+
     '<div class="score head"><span>'+L('Strategy','策略')+'</span><span>'+L('On time','按时')+'</span><span>'+L('Avg. wait','平均等待')+'</span><span>'+L('Usage','利用率')+'</span><span>'+L('Ticks','总拍数')+'</span></div>'+
     policies.map(p=>{
@@ -261,7 +366,8 @@ function renderCompare(){
         '<span><b>'+label(p)+'</b><small>'+detail(p)+'</small></span>'+
         '<span class="rating"><b>'+r.onTime+'/'+s.tasks.length+'</b><i style="--ratio:'+pct(r.onTime,s.tasks.length)+'"></i></span><span>'+r.wait.toFixed(2)+'</span><span>'+Math.round(r.util*100)+'%</span><span>'+r.makespan+'</span>'+I('arrow'),
         'score'+(s.p===p?' picked':''),'aria-pressed="'+(s.p===p)+'"')
-    }).join('')+'<p class="small">'+L('Same jobs and core changes for all six runs. Only your queue follows your priority changes.','六组使用相同任务和核心变动。只有手动队列采用你的优先级调整。')+'</p>';
+    }).join('')+'<p><b>'+L('Your queue by on-time count · '+wins+' W / '+ties+' D / '+losses+' L','按准时任务数比较，你的队列 '+wins+' 胜 / '+ties+' 平 / '+losses+' 负')+'</b></p><p class="small">'+
+    L('All runs share the same jobs and core changes. Only your queue uses manual priorities. Edit the custom weights in Rules.','各组的任务和核心变动相同。只有手动队列采用你的优先级调整。可在「规则设置」中修改自定义权重。')+'</p>';
 }
 function renderArchive(){
   const record=Archive[s.id], before=Scheduler.legacy(record,oldPolicy);
@@ -302,6 +408,13 @@ function modal(title,body,submit,apply){
 function number(name,label,value,min,max){
   return '<label>'+label+'<input type="number" name="'+name+'" required min="'+min+'" max="'+max+'" value="'+value+'"></label>';
 }
+function addJob(row){
+  const id=s.tasks.push(row);
+  jobKeys.push('extra-'+(++addedCount));
+  s.order.push(id);
+  for(const c of s.changes)if(c.order)c.order.push(id);
+  return id;
+}
 function edit(id){
   const data=id?s.tasks[id-1]:[Math.min(pos,99),1,Math.min(160,pos+2)];
   modal(id?L('Edit T','编辑 T')+id:L('Add a job','添加任务'),
@@ -312,36 +425,49 @@ function edit(id){
       const row=['arrival','work','due'].map(k=>Number(fd.get(k)));
       commit(()=>{
         if(id) s.tasks[id-1]=row;
-        else{
-          const newId=s.tasks.push(row);
-          s.order.push(newId);
-          for(const c of s.changes)if(c.order)c.order.push(newId);
-        }
+        else addJob(row);
       });
     });
 }
 function settings(){
   modal(L('Scheduling rules','调度规则'),
     '<label class="checkbox"><input type="checkbox" name="pre" '+(s.pre?'checked':'')+'>'+L('Allow preemption','允许抢占')+'</label><p>'+
-    L('Your queue, EDF and LLF can pause a running job each tick. FCFS and SJF run to completion. A lost core always interrupts its job.','手动队列、EDF 和 LLF 每拍都能暂停任务。FCFS 和 SJF 会连续运行至完成。移除核心会强制中断其任务。')+'</p>'+
+    L('Applies to your queue, EDF, LLF and Custom. FCFS and SJF run to completion. Losing a core always interrupts its job.','适用于手动队列、EDF、LLF 和自定义策略。FCFS 和 SJF 会连续运行至完成。移除核心会强制中断其任务。')+'</p>'+
     number('q',L('Round robin · ticks per turn','轮转调度 · 时间片长度'),s.q,1,10)+
-    '<p>'+L('LLF compares deadline minus current time minus remaining work. Ties favor earlier arrivals, then lower job numbers.','LLF 比较「截止时刻 − 当前时刻 − 剩余耗时」。同分时先到的优先，再按编号排序。')+'</p>',
-    L('Apply','应用'),fd=>commit(()=>{s.q=Number(fd.get('q'));s.pre=fd.has('pre')}));
+    '<h3>'+L('Custom weights · 0–9','自定义权重 · 0–9')+'</h3><div class="numbers">'+
+    number('slack',L('Slack','宽裕时间'),s.w[0],0,9)+number('left',L('Work left','剩余耗时'),s.w[1],0,9)+number('wait',L('Wait so far','已等待'),s.w[2],0,9)+'</div><p>'+
+    L('Lowest score first. Add weighted slack and work left, then subtract weighted wait. Slack is time until the deadline minus work left.','宽裕时间和剩余耗时分别乘以权重，相加后减去加权等待时间。分数越低越优先。宽裕时间等于离截止还有几拍减去剩余耗时。')+'</p><p>'+
+    L('Changing weights selects Custom. Try 1 / 0 / 0 for LLF or 1 / 1 / 0 for EDF.','改动权重会切换至自定义策略。试试 1 / 0 / 0 复现 LLF，或 1 / 1 / 0 复现 EDF。')+'</p>',
+    L('Apply','应用'),fd=>commit(()=>{
+      s.q=Number(fd.get('q'));s.pre=fd.has('pre');
+      const weights=['slack','left','wait'].map(k=>Number(fd.get(k)));
+      if(!same(s.w,weights)){s.w=weights;s.p='custom'}
+    }));
 }
 function intervene(){
   const target=pos&&pos<runs[s.p].makespan?pos:Math.floor(runs[s.p].makespan/2);
   modal(L('Change the plan','中途干预'),'<p>'+L('Pick a tick. Change the number of available cores or send one job to the front of your queue. Changes last until replaced.','选择生效时刻。调整可用核心数，或让一个任务插到队首。变更一直生效，直到下一次同类调整。')+'</p>'+
     number('when',L('At tick','生效时刻'),target,0,runs[s.p].makespan-1)+
     '<label>'+L('Available cores','可用核心')+'<select name="count">'+opt(0,L('Keep current','保持不变'),0)+Array.from({length:12},(_,i)=>opt(i+1,i+1)).join('')+'</select></label>'+
-    '<label>'+L('Top priority · switches to your queue','最高优先级 · 将切换到手动队列')+'<select name="first">'+opt(0,L('No change','保持不变'),0)+ids(s.tasks).map(i=>opt(i,'T'+i)).join('')+'</select></label>'+
+    '<label>'+L('Top priority · switches to your queue','最高优先级 · 将切换到手动队列')+'<select name="first">'+opt(0,L('No change','保持不变'),0)+
+    (s.tasks.length<40?opt(-1,L('New urgent job · 1 tick, due next tick','新增紧急任务 · 耗时 1 拍，下拍到期')):'')+
+    ids(s.tasks).map(i=>opt(i,'T'+i)).join('')+'</select></label>'+
     '<div class="late" id="error" role="alert"></div>',L('Simulate change','模拟变化'),fd=>{
       const tick=+fd.get('when'),cpu=+fd.get('count'),id=+fd.get('first');
       if(!cpu&&!id){$('error').textContent=L('Choose at least one change.','请至少选择一种变化。');return false}
       if(tick&&!s.changes.some(c=>c.at===tick)&&s.changes.length>=30){$('error').textContent=L('Remove a change first.','请先移除一项干预。');return false}
-      const change={};
-      if(cpu)change.cpu=cpu;
-      if(id)change.order=[id,...at(tick).order.filter(x=>x!==id)];
-      commit(()=>{pos=tick;if(id)s.p='manual';eventChange(change)},true);
+      if(id===-1&&tick>99){$('error').textContent=L('New jobs can arrive up to tick 99.','新增任务最晚在第 99 拍到达。');return false}
+      commit(()=>{
+        pos=tick;
+        const change={};
+        if(cpu)change.cpu=cpu;
+        if(id){
+          const first=id===-1?addJob([tick,1,tick+1]):id;
+          change.order=[first,...at(tick).order.filter(x=>x!==first)];
+          s.p='manual';
+        }
+        eventChange(change);
+      },true);
     });
 }
 function hint(){
@@ -422,9 +548,13 @@ document.addEventListener('click',e=>{
       render();break;
     case 'help':help();break;
     case 'close':$('box').close();break;
+    case 'home':go('bar');break;
     case 'history':go('archive');break;
     case 'hint':hint();break;
-    case 'undo':if(undoStack.length){stop();s=JSON.parse(undoStack.pop());focusJob=null;pos=0;render()}break;
+    case 'pin':pin=snapshot();renderPin();break;
+    case 'unpin':pin=null;renderPin();break;
+    case 'restore':if(pin)commit(()=>{s=JSON.parse(pin.plan);jobKeys=pin.jobs.map(j=>j.key)});break;
+    case 'undo':if(undoStack.length){stop();({s,jobKeys}=JSON.parse(undoStack.pop()));focusJob=null;pos=0;render()}break;
     case 'reset':selectCase(s.id);break;
     case 'share':share();break;
     case 'edit':edit(i);break;
@@ -435,7 +565,7 @@ document.addEventListener('click',e=>{
     case 'delete':{
       $('box').close();
       const renumber=list=>list.filter(x=>x!==i).map(x=>x>i?x-1:x);
-      commit(()=>{s.tasks.splice(i-1,1);s.order=renumber(s.order);for(const c of s.changes)if(c.order)c.order=renumber(c.order)});
+      commit(()=>{s.tasks.splice(i-1,1);jobKeys.splice(i-1,1);s.order=renumber(s.order);for(const c of s.changes)if(c.order)c.order=renumber(c.order)});
       break;
     }
     case 'solve':$('box').close();seek(0);moveOrder([1,2,5,6,3,4]);break;

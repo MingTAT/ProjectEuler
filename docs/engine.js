@@ -2,6 +2,12 @@
 const Scheduler = (() => {
   'use strict';
 
+  const defaultWeights = Object.freeze([2, 1, 1]);
+  function validWeights(w) {
+    return Array.isArray(w) && w.length === 3 &&
+      [0, 1, 2].every(i => Number.isInteger(w[i]) && w[i] >= 0 && w[i] <= 9);
+  }
+
   function checkInt(value, name, min = 0, max = Number.MAX_SAFE_INTEGER) {
     if (!Number.isSafeInteger(value) || value < min || value > max) {
       throw new RangeError('Invalid ' + name + ': ' + value);
@@ -44,11 +50,13 @@ const Scheduler = (() => {
   }
 
   function run(tasks, cpu, policy, options = {}) {
-    if (!['edf', 'llf', 'fcfs', 'sjf', 'rr', 'manual'].includes(policy)) {
+    if (!['edf', 'llf', 'fcfs', 'sjf', 'rr', 'manual', 'custom'].includes(policy)) {
       throw new RangeError('Unknown policy: ' + policy);
     }
     checkTasks(tasks);
     checkInt(cpu, 'CPU count', 1, 12);
+    const weights = options.weights === undefined ? defaultWeights : options.weights;
+    if (!validWeights(weights)) throw new RangeError('Expected three integer weights from 0 to 9');
     const quantum = options.quantum ?? 2;
     checkInt(quantum, 'quantum', 1);
     const changes = (options.changes ?? []).map(({at, cpu, order}) => {
@@ -58,24 +66,28 @@ const Scheduler = (() => {
     }).sort((a, b) => a.at - b.at);
     let rank = ranks(options.order ?? [], tasks.length);
     const interrupt = policy === 'manual' ? options.preempt === true
-      : (policy === 'edf' || policy === 'llf') && options.preempt !== false;
+      : (policy === 'edf' || policy === 'llf' || policy === 'custom') && options.preempt !== false;
     const jobs = tasks.map(([release, duration, deadline], i) => ({
       id: i + 1, release, duration, deadline, left: duration, slice: 0, core: -1
     }));
     const finish = tasks.map(() => null);
     const ticks = [];
     const byArrival = (a, b) => a.release - b.release || a.id - b.id;
-    const priority = job => {
+    const priority = (job, t) => {
       switch (policy) {
         case 'manual': return rank.get(job.id) ?? tasks.length;
         case 'edf': return job.deadline;
         // Subtracting the same t from all laxities cannot change the order.
         case 'llf': return job.deadline - job.left;
+        case 'custom': {
+          const slack = job.deadline - t - job.left;
+          const waited = t - job.release - (job.duration - job.left);
+          return weights[0] * slack + weights[1] * job.left - weights[2] * waited;
+        }
         case 'sjf': return job.duration;
         default: return 0;
       }
     };
-    const byPriority = (a, b) => priority(a) - priority(b) || byArrival(a, b);
     const rrQueue = [];
     let running = [], pending = tasks.length, changeIndex = 0;
     for (let t = 0; pending; t++) {
@@ -106,7 +118,8 @@ const Scheduler = (() => {
           });
         }
         selected = jobs.filter(job => job.left && job.release <= t && !row.includes(job))
-          .sort(byPriority).slice(0, row.filter(job => !job).length);
+          .sort((a, b) => priority(a, t) - priority(b, t) || byArrival(a, b))
+          .slice(0, row.filter(job => !job).length);
       }
       // Choose *which* jobs run before considering core affinity. Keep continuing
       // jobs in place, then favor the last core of a resuming job if available.
@@ -156,6 +169,6 @@ const Scheduler = (() => {
     return summarize(tasks, ticks, finish);
   }
 
-  return Object.freeze({run, legacy});
+  return Object.freeze({run, legacy, defaultWeights, validWeights});
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = Scheduler;

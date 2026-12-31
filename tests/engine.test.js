@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const Scheduler = require('../docs/engine.js');
 const archive = require('../docs/archive.js');
 
-const policies = ['edf', 'llf', 'sjf', 'fcfs', 'manual', 'rr'];
+const policies = ['edf', 'llf', 'sjf', 'fcfs', 'manual', 'rr', 'custom'];
 const rows = Object.values(archive);
 
 // Recompute accounting from occupied slots, independent of the engine's state.
@@ -70,6 +70,46 @@ test('all 60 Java outcomes preserve the exact processor order and unassigned job
 test('every policy finishes every job on each archived input, even when late', () => {
   for (const policy of policies) {
     for (const {tasks, cpu} of rows) check(Scheduler.run(tasks, cpu, policy), tasks, () => cpu);
+  }
+});
+
+test('custom scores reproduce LLF and EDF on all 20 inputs with either preemption setting', () => {
+  for (const {tasks, cpu} of rows) {
+    for (const preempt of [false, true]) {
+      for (const [policy, weights] of [['llf', [1,0,0]], ['edf', [1,1,0]]]) {
+        const custom = Scheduler.run(tasks, cpu, 'custom', {weights, preempt});
+        assert.deepEqual(custom, Scheduler.run(tasks, cpu, policy, {preempt}));
+      }
+    }
+  }
+});
+
+test('custom waiting priority counts only time spent waiting, including interruptions', () => {
+  const tasks = [[0,3,9],[0,3,9]];
+  const waited = {weights:[0,0,9]};
+  assert.deepEqual(Scheduler.run(tasks, 1, 'custom', waited).ticks.flat(), [1,2,1,2,1,2]);
+  assert.deepEqual(Scheduler.run(tasks, 1, 'custom', {...waited,preempt:false}).ticks.flat(), [1,1,1,2,2,2]);
+  const tie = Scheduler.run([[1,1,2],[0,2,5],[0,1,4]], 1, 'custom', {weights:[0,0,0]});
+  assert.deepEqual(tie.ticks.flat(), [2,2,3,1]);
+});
+
+test('remaining time can preempt a longer job and respects the preemption toggle', () => {
+  const tasks = [[0,4,9],[1,1,9]];
+  const weights = [0,1,0];
+  assert.deepEqual(Scheduler.run(tasks, 1, 'custom', {weights}).ticks.flat(), [1,2,1,1,1]);
+  assert.deepEqual(Scheduler.run(tasks, 1, 'custom', {weights,preempt:false}).ticks.flat(), [1,1,1,1,2]);
+});
+
+test('custom defaults are immutable, and only three integer weights from 0 to 9 are accepted', () => {
+  assert.ok(Object.isFrozen(Scheduler.defaultWeights));
+  assert.deepEqual(Scheduler.defaultWeights, [2,1,1]);
+  assert.ok(Scheduler.validWeights([0,9,0]));
+  const {tasks, cpu} = archive[15];
+  assert.deepEqual(Scheduler.run(tasks, cpu, 'custom'), Scheduler.run(tasks, cpu, 'custom', {weights:[2,1,1]}));
+  for (const weights of [null, 1, '211', {}, [], [1,1], [1,1,1,1], [2,,1], [-1,0,0],
+    [1,10,2], [0,0,0.5], [false,1,1], [1,'2',3], [NaN,1,1], [1,Infinity,1]]) {
+    assert.equal(Scheduler.validWeights(weights), false);
+    assert.throws(() => Scheduler.run(tasks, cpu, 'custom', {weights}), RangeError);
   }
 });
 

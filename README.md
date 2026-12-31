@@ -15,8 +15,16 @@ The name of this repository is historical. The interactive project is about real
 ## Try three things
 
 1. **Case 15.** Use the arrows or drag the jobs. A striped segment means a job ran past its deadline. Select any block to see when it finished.
-2. **Change your mind.** Pause at tick 4 and move another job to the front. Turn off preemption in Rules and try again. Use Intervene to take a core offline, or add an urgent job with a future arrival time. Share creates a link with the workload, order and interventions in its URL fragment.
+2. **Change your mind.** Pause at tick 4 and move another job to the front. Turn off preemption in Rules and try again. Use Intervene to take a core offline or inject a one-tick urgent job due on the next tick. Share includes the workload, order, custom weights and interventions in its URL fragment.
 3. **Compare the same input.** Select a strategy in the results table. The archive below it always uses the untouched input, even if you have edited your own run.
+
+## Two timelines
+
+The clock follows the selected strategy. One revolution covers the full plan, starting at the top. Each ring is a core, starting with C1 on the outside. The colored arcs are scheduled jobs. The hand follows the replay cursor.
+
+In case 15, select **Pin this plan**, then put T5 and T6 immediately after T2. With the initial settings, on-time completions rise from 4/6 to 6/6. Total waiting time falls from 14 ticks to 10. The comparison shows each completion tick and deadline, even if a job changes number after a deletion. Edited, new and removed jobs are marked separately. Different cases get separate totals without per-job comparisons.
+
+A pin captures the full selected plan, including interventions, even if you pin halfway through replay. Restore brings the plan back. Undo reverses that restoration. Pins stay in memory until you reload or open a shared schedule, and are never included in a share link.
 
 ## What counts as a win?
 
@@ -30,8 +38,11 @@ Each input specifies a core count and jobs as integer triples of release time, w
 | FCFS | Earliest arrival |
 | SJF | Shortest ready job, without preemption |
 | Round robin | FIFO with a configurable time slice, initially two ticks |
+| Custom | Smallest weighted score, recalculated for each ready job |
 
-Equal priorities favor earlier arrivals, then the smaller job number. The manual queue, EDF and LLF can preempt on each tick. A lost core interrupts any policy. In round robin, arrivals at a quantum boundary queue before expired slices. Reordering during replay affects priority from that tick. Reordering at the beginning or end replaces the initial order and clears earlier priority changes.
+Open **Rules** to change the three integer weights (0–9). The default score is `2 × slack + 1 × remaining work − 1 × time spent waiting`. Try `1 / 0 / 0` to reproduce LLF, `1 / 1 / 0` for EDF, or `0 / 0 / 1` to prioritize the longest wait. The challenge compares your queue against all six policies by on-time completions.
+
+Equal priorities favor earlier arrivals, then the smaller job number. The manual queue, EDF, LLF and Custom can preempt on each tick. A lost core interrupts any policy. In round robin, arrivals at a quantum boundary queue before expired slices. Reordering during replay affects priority from that tick. Reordering at the beginning or end replaces the initial order and clears earlier priority changes.
 
 ## Reproduce the archive
 
