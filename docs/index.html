@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f7f8f3">
+<meta name="description" content="Can you finish six jobs in six ticks? Drag tasks, race five scheduling policies and revisit twenty real Java test cases from 2016.">
+<title>TimeLab · Beat the scheduler</title>
+<link rel="icon" href="mark.svg">
+<link rel="stylesheet" href="style.css">
+<script defer src="archive.js"></script>
+<script defer src="engine.js"></script>
+<script defer src="app.js"></script>
+</head>
+<body>
+<header><nav class="wrap"><a class="brand" href="./"><img src="mark.svg" width="34" height="34" alt="">TimeLab</a><span id="links"></span></nav></header>
+<main class="wrap">
+<section class="intro"><div id="headline"></div><img src="console.svg" alt="" width="430" height="172"></section>
+<div id="bar" class="bar"></div>
+<div class="desk">
+<section class="sheet queue" id="queue"></section>
+<section class="sheet plot" id="plot"></section>
+</div>
+<section class="sheet compare" id="compare"></section>
+<section class="archive" id="archive"></section>
+<footer id="footer"></footer>
+</main>
+<dialog id="box"></dialog>
+<div role="status" aria-live="polite" id="toast"></div>
+<noscript>This simulator needs JavaScript. Java sources and examples are available in the repository.</noscript>
+</body></html>
