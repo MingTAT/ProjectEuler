@@ -21,7 +21,7 @@ function mount(){
     URLSearchParams,clearInterval,clearTimeout,setTimeout:()=>{},matchMedia:()=>({matches:true})
   });
   const run=code=>vm.runInContext(code,ctx);
-  for(const name of ['engine','archive','app'])run(fs.readFileSync(path.join(__dirname,'../docs',name+'.js'),'utf8'));
+  for(const name of ['policies','engine','archive','app'])run(fs.readFileSync(path.join(__dirname,'../docs',name+'.js'),'utf8'));
   const click=action=>events.click({preventDefault(){},target:{closest:()=>({dataset:{action}})}});
   const submit=data=>map.form.onsubmit({preventDefault(){},target:data});
   return {run,map,click,submit};
@@ -124,9 +124,9 @@ test('urgent arrival preserves the prefix, including when a core disappears, and
   assert.equal(run('at(3).order.join()'),'3,2,1,4,6,5,7');
 });
 
-test('20 cases × 7 policies × 2 languages render valid CPU dials, scores and comparisons',()=>{
+test('24 cases × 8 policies × 2 languages render valid CPU dials, scores and comparisons',()=>{
   const {run,map,click}=mount();
-  for(let i=1;i<=20;i++) {
+  for(let i=1;i<=24;i++) {
     run('selectCase('+i+')');click('pin');
     for(const lang of [true,false]){
       run('zh='+lang);
@@ -140,4 +140,22 @@ test('20 cases × 7 policies × 2 languages render valid CPU dials, scores and c
       }
     }
   }
+});
+
+test('extra work travels with the correct job through URL, undo, delete and renumbering',()=>{
+  const {click,submit,run}=mount();
+  run('seek(1); const before=JSON.stringify(runs.manual.ticks[0])');
+  click('event');submit({when:1,extend:2,extra:3,first:0,count:0});
+  assert.equal(run('runs.manual.work[1]'),5);
+  assert.equal(run('s.changes[0].extend.id'),2);
+  assert.ok(run('JSON.stringify(runs.manual.ticks[0])===before'));
+  run('location.hash="#run="+encodeURIComponent(JSON.stringify(s));loadHash();render()');
+  assert.equal(run('runs.manual.work[1]'),5);
+  click('delete-1');
+  assert.equal(run('s.changes[0].extend.id'),1);
+  assert.equal(run('runs.manual.work[0]'),5);
+  click('delete-1');
+  assert.equal(run('s.changes.length'),0);
+  click('undo');click('undo');click('remove-0');
+  assert.equal(run('runs.manual.work[1]'),2);
 });

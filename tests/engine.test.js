@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const Scheduler = require('../docs/engine.js');
 const archive = require('../docs/archive.js');
 
-const policies = ['edf', 'llf', 'sjf', 'fcfs', 'manual', 'rr', 'custom'];
+const policies = ['edf', 'llf', 'sjf', 'fcfs', 'manual', 'rr', 'custom', ...Scheduler.extensions];
 const rows = Object.values(archive);
 
 // Recompute accounting from occupied slots, independent of the engine's state.
@@ -47,8 +47,8 @@ function check(result, tasks, cpuAt, {partial = false, replay = false} = {}) {
   }
 }
 
-test('all 60 Java outcomes preserve the exact processor order and unassigned jobs', () => {
-  assert.equal(rows.length, 20);
+test('all 72 distinct Java outcomes preserve the exact processor order and unassigned jobs', () => {
+  assert.equal(rows.length, 24);
   const passed = {EDF: 0, LLF: 0, A: 0};
   for (const record of rows) {
     for (const policy of Object.keys(passed)) {
@@ -73,7 +73,7 @@ test('every policy finishes every job on each archived input, even when late', (
   }
 });
 
-test('custom scores reproduce LLF and EDF on all 20 inputs with either preemption setting', () => {
+test('custom scores reproduce LLF and EDF on all 24 inputs with either preemption setting', () => {
   for (const {tasks, cpu} of rows) {
     for (const preempt of [false, true]) {
       for (const [policy, weights] of [['llf', [1,0,0]], ['edf', [1,1,0]]]) {

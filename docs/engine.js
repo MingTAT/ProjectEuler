@@ -2,6 +2,16 @@
 const Scheduler = (() => {
   'use strict';
 
+  const rules = typeof TimeLabRules !== 'undefined' ? TimeLabRules : require('./policies.js');
+  const extensions = Object.keys(rules);
+  for (const key of extensions) {
+    const rule = rules[key];
+    if (!/^[a-z][a-z0-9]{1,12}$/.test(key) || ['manual','edf','llf','fcfs','sjf','rr','custom'].includes(key) ||
+        typeof rule.score !== 'function' || typeof rule.preempt !== 'boolean' ||
+        !Array.isArray(rule.name) || rule.name.length !== 2 || rule.name.some(s=>typeof s !== 'string' || !s.length))
+      throw new Error('Invalid or reserved policy key ' + key);
+  }
+  Object.freeze(extensions);
   const defaultWeights = Object.freeze([2, 1, 1]);
   function validWeights(w) {
     return Array.isArray(w) && w.length === 3 &&
@@ -32,25 +42,25 @@ const Scheduler = (() => {
     return rank;
   }
 
-  function summarize(tasks, ticks, finish) {
+  function summarize(tasks, ticks, finish, paused = []) {
     let onTime = 0, totalWait = 0, work = 0;
     const complete = !finish.includes(null);
     finish.forEach((end, i) => {
       if (end === null) return;
       const [release, duration, deadline] = tasks[i];
       if (end <= deadline) onTime++;
-      totalWait += end - release - duration;
+      totalWait += end - release - duration - (paused[i] || 0);
       work += duration;
     });
     // With changing core counts, each row contributes its actual capacity.
     const slots = ticks.reduce((n, row) => n + row.length, 0);
     const wait = complete ? totalWait / (tasks.length || 1) : null;
     const util = complete ? work / (slots || 1) : null;
-    return {ticks, finish, onTime, wait, util, makespan: ticks.length};
+    return {ticks, finish, onTime, wait, util, makespan: ticks.length, work: tasks.map(r => r[1]), paused};
   }
 
   function run(tasks, cpu, policy, options = {}) {
-    if (!['edf', 'llf', 'fcfs', 'sjf', 'rr', 'manual', 'custom'].includes(policy)) {
+    if (!['edf', 'llf', 'fcfs', 'sjf', 'rr', 'manual', 'custom', ...extensions].includes(policy)) {
       throw new RangeError('Unknown policy: ' + policy);
     }
     checkTasks(tasks);
@@ -59,14 +69,23 @@ const Scheduler = (() => {
     if (!validWeights(weights)) throw new RangeError('Expected three integer weights from 0 to 9');
     const quantum = options.quantum ?? 2;
     checkInt(quantum, 'quantum', 1);
-    const changes = (options.changes ?? []).map(({at, cpu, order}) => {
+    const changes = (options.changes ?? []).map(({at, cpu, order, extend}) => {
       checkInt(at, 'change time');
       if (cpu !== undefined) checkInt(cpu, 'CPU count', 1, 12);
-      return {at, cpu, rank: order === undefined ? undefined : ranks(order, tasks.length)};
+      if (extend !== undefined) {
+        if (!extend || typeof extend !== 'object') throw new RangeError('Invalid extra work');
+        checkInt(extend.id, 'job to extend', 1, tasks.length);
+        checkInt(extend.by, 'extra work', 1, 40);
+        if (tasks[extend.id - 1][0] > at) throw new RangeError('Job has not arrived yet');
+      }
+      return {at, cpu, extend, rank: order === undefined ? undefined : ranks(order, tasks.length)};
     }).sort((a, b) => a.at - b.at);
+    const lastExtension = changes.reduce((last,c)=>c.extend ? c.at : last,-1);
+    const paused = tasks.map(() => 0);
+    const rule = extensions.includes(policy) ? rules[policy] : null;
     let rank = ranks(options.order ?? [], tasks.length);
     const interrupt = policy === 'manual' ? options.preempt === true
-      : (policy === 'edf' || policy === 'llf' || policy === 'custom') && options.preempt !== false;
+      : (policy === 'edf' || policy === 'llf' || policy === 'custom' || rule?.preempt) && options.preempt !== false;
     const jobs = tasks.map(([release, duration, deadline], i) => ({
       id: i + 1, release, duration, deadline, left: duration, slice: 0, core: -1
     }));
@@ -74,6 +93,15 @@ const Scheduler = (() => {
     const ticks = [];
     const byArrival = (a, b) => a.release - b.release || a.id - b.id;
     const priority = (job, t) => {
+      const waited = t - job.release - (job.duration - job.left) - paused[job.id - 1];
+      if (rule) {
+        const value = rule.score(Object.freeze({
+          id: job.id, t, release: job.release, deadline: job.deadline, duration: job.duration,
+          left: job.left, waited, slack: job.deadline - t - job.left, cores: cpu
+        }));
+        if (!Number.isFinite(value)) throw new RangeError('Non-finite score from ' + policy);
+        return value;
+      }
       switch (policy) {
         case 'manual': return rank.get(job.id) ?? tasks.length;
         case 'edf': return job.deadline;
@@ -81,7 +109,6 @@ const Scheduler = (() => {
         case 'llf': return job.deadline - job.left;
         case 'custom': {
           const slack = job.deadline - t - job.left;
-          const waited = t - job.release - (job.duration - job.left);
           return weights[0] * slack + weights[1] * job.left - weights[2] * waited;
         }
         case 'sjf': return job.duration;
@@ -90,20 +117,35 @@ const Scheduler = (() => {
     };
     const rrQueue = [];
     let running = [], pending = tasks.length, changeIndex = 0;
-    for (let t = 0; pending; t++) {
+    for (let t = 0; pending || t <= lastExtension; t++) {
       if (t >= 100000) throw new RangeError('Run exceeds 100000 ticks');
+      const reopened = new Set();
       while (changes[changeIndex]?.at === t) {
         const event = changes[changeIndex++];
         cpu = event.cpu ?? cpu;
+        // New information is invisible to every policy until the event. If
+        // another policy finished early, the same job gets a follow-up visit.
+        if (event.extend) {
+          const index = event.extend.id - 1, job = jobs[index];
+          if (finish[index] !== null) {
+            paused[index] += t - finish[index];
+            pending++;
+            finish[index] = null;
+            reopened.add(job);
+            job.slice = 0;
+          }
+          job.left += event.extend.by;
+          job.duration += event.extend.by;
+        }
         rank = event.rank ?? rank;
       }
       const row = Array(cpu).fill(null);
       let selected;
       if (policy === 'rr') {
         // FIFO. Arrivals at a slice boundary queue before the expired slices.
-        for (const job of jobs) if (job.release === t) rrQueue.push(job);
+        for (const job of jobs) if (job.release === t || reopened.has(job)) rrQueue.push(job);
         running.forEach((job, core) => {
-          if (!job?.left) return;
+          if (!job?.left || reopened.has(job)) return;
           if (core < cpu && job.slice < quantum) row[core] = job;
           else {
             job.slice = 0;
@@ -114,11 +156,12 @@ const Scheduler = (() => {
       } else {
         if (!interrupt) {
           running.forEach((job, core) => {
-            if (core < cpu && job?.left) row[core] = job;
+            if (core < cpu && job?.left && !reopened.has(job)) row[core] = job;
           });
         }
-        selected = jobs.filter(job => job.left && job.release <= t && !row.includes(job))
-          .sort((a, b) => priority(a, t) - priority(b, t) || byArrival(a, b))
+        const available = jobs.filter(job => job.left && job.release <= t && !row.includes(job));
+        const scores = new Map(available.map(job => [job, priority(job,t)]));
+        selected = available.sort((a, b) => scores.get(a) - scores.get(b) || byArrival(a, b))
           .slice(0, row.filter(job => !job).length);
       }
       // Choose *which* jobs run before considering core affinity. Keep continuing
@@ -144,7 +187,7 @@ const Scheduler = (() => {
       ticks.push(row.map(job => job?.id ?? 0));
       running = row;
     }
-    return summarize(tasks, ticks, finish);
+    return summarize(jobs.map(j => [j.release, j.duration, j.deadline]), ticks, finish, paused);
   }
 
   // Replay the captured Java lane order. The Java solver stops at the first
@@ -169,6 +212,6 @@ const Scheduler = (() => {
     return summarize(tasks, ticks, finish);
   }
 
-  return Object.freeze({run, legacy, defaultWeights, validWeights});
+  return Object.freeze({run, legacy, defaultWeights, validWeights, extensions, rules});
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = Scheduler;

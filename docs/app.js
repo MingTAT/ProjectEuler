@@ -28,9 +28,10 @@ const I = k => '<svg class="icon" viewBox="0 0 24 24" stroke-width="2" fill="'+(
 function btn(action,title,html,cls='',extra=''){
   return '<button type="button" data-action="'+action+'" title="'+title+'" aria-label="'+title+'" class="'+cls+'" '+extra+'>'+html+'</button>';
 }
-const policies = ['manual','edf','llf','fcfs','sjf','rr','custom'];
+const allCases=Object.keys(Archive).map(Number);
+const policies = ['manual','edf','llf','fcfs','sjf','rr','custom',...Scheduler.extensions];
 const label = p=>p==='manual'?L('Your queue','你的队列'):p==='custom'?L('Custom','自定义'):p.toUpperCase();
-const detail = p=>({
+const detail = p=>Scheduler.extensions.includes(p)?L(...Scheduler.rules[p].name):({
   manual:L('First ready job in your order','按你排的先后顺序选择已到达任务'),
   edf:L('Earliest deadline first','截止时间最早的优先'),
   llf:L('Least time to spare first','剩余宽裕时间最少的优先'),
@@ -47,11 +48,11 @@ const caseKeys=()=>s.tasks.map((_,i)=>s.id+'-'+(i+1));
 function snapshot(){
   const result=runs[s.p];
   const jobs=s.tasks.map(([arrival,work,due],i)=>({
-    key:jobKeys[i],id:i+1,arrival,work,due,finish:result.finish[i]
+    key:jobKeys[i],id:i+1,arrival,work:result.work[i],due,finish:result.finish[i]
   }));
   return {plan:JSON.stringify(s),id:s.id,cores:s.cpu,policy:s.p,jobs,weights:s.w.slice(),
     onTime:result.onTime,span:result.makespan,
-    wait:jobs.reduce((n,j)=>n+j.finish-j.arrival-j.work,0)};
+    wait:Math.round(result.wait*jobs.length)};
 }
 function pairJobs(left,right){
   const keys=new Set([...left.jobs,...right.jobs].map(j=>j.key));
@@ -146,11 +147,11 @@ function fresh(id){
   return {id,cpu:a.cpu,tasks:a.tasks.map(r=>r.slice()),order:ids(a.tasks),changes:[],p:'manual',pre:true,q:2,w:[...Scheduler.defaultWeights]};
 }
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-function original(){return same(s.tasks,Archive[s.id].tasks) && s.cpu===Archive[s.id].cpu && !s.changes.some(c=>c.cpu)}
+function original(){return same(s.tasks,Archive[s.id].tasks) && s.cpu===Archive[s.id].cpu && !s.changes.some(c=>c.cpu||c.extend)}
 function loadHash(){
   const h=new URLSearchParams(location.hash.slice(1));
   pin=null;undoStack=[];
-  s=fresh(valid(+h.get('case'),1,20)?+h.get('case'):15);
+  s=fresh(valid(+h.get('case'),1,allCases.length)?+h.get('case'):15);
   jobKeys=caseKeys();
   if(!h.has('run')) return;
   try{
@@ -160,12 +161,14 @@ function loadHash(){
     if(x.w===undefined)x.w=[...Scheduler.defaultWeights];
     if(!Scheduler.validWeights(x.w))throw Error();
     const checkOrder=o=>Array.isArray(o)&&o.length===x.tasks.length&&new Set(o).size===o.length&&o.every(i=>valid(i,1,o.length));
-    if(!valid(x.id,1,20)||!valid(x.cpu,1,12)||!valid(x.q,1,10)||typeof x.pre!=='boolean'||
+    if(!valid(x.id,1,allCases.length)||!valid(x.cpu,1,12)||!valid(x.q,1,10)||typeof x.pre!=='boolean'||
        !policies.includes(x.p)||!Array.isArray(x.tasks)||!valid(x.tasks.length,1,40)||
        !x.tasks.every(r=>Array.isArray(r)&&r.length===3&&valid(r[0],0,99)&&valid(r[1],1,40)&&valid(r[2],1,160))||
        !checkOrder(x.order)||!Array.isArray(x.changes)||x.changes.length>30||
-       !x.changes.every(c=>valid(c.at,0,1800)&&(c.order===undefined||checkOrder(c.order))&&(c.cpu===undefined||valid(c.cpu,1,12)))) throw Error();
-    s={id:x.id,cpu:x.cpu,tasks:x.tasks,q:x.q,pre:x.pre,p:x.p,w:x.w,order:x.order,changes:x.changes.map(({at,cpu,order})=>({at,cpu,order}))};
+       !x.changes.every((c,i)=>valid(c.at,0,3000)&&(i===0||c.at>x.changes[i-1].at)&&
+          (c.order===undefined||checkOrder(c.order))&&(c.cpu===undefined||valid(c.cpu,1,12))&&
+          (c.extend===undefined||valid(c.extend.id,1,x.tasks.length)&&valid(c.extend.by,1,40)&&c.at>=x.tasks[c.extend.id-1][0]))) throw Error();
+    s={id:x.id,cpu:x.cpu,tasks:x.tasks,q:x.q,pre:x.pre,p:x.p,w:x.w,order:x.order,changes:x.changes.map(({at,cpu,order,extend})=>({at,cpu,order,extend:extend&&{id:extend.id,by:extend.by}}))};
     jobKeys=caseKeys();
   }catch{say(L('Invalid link. Showing the original case.','链接无效，已载入原始关卡。'))}
 }
@@ -193,8 +196,10 @@ function at(t){
 }
 function eventChange(change){
   if(pos===0){
-    Object.assign(s,change);
-    return;
+    if(change.cpu)s.cpu=change.cpu;
+    if(change.order)s.order=change.order;
+    if(!change.extend)return;
+    change={extend:change.extend};
   }
   const entry=s.changes.find(c=>c.at===pos);
   if(entry) Object.assign(entry,change);
@@ -203,7 +208,7 @@ function eventChange(change){
 }
 function moveOrder(order){
   if(!pos || pos>=runs[s.p].makespan || s.p!=='manual'){
-    commit(()=>{s.p='manual';s.order=order;s.changes=s.changes.filter(c=>c.cpu).map(c=>({at:c.at,cpu:c.cpu}))});
+    commit(()=>{s.p='manual';s.order=order;s.changes=s.changes.filter(c=>c.cpu||c.extend).map(({at,cpu,extend})=>({at,cpu,extend}))});
     return;
   }
   if(!roomForEvent())return;
@@ -232,7 +237,7 @@ function render(){
       '拖动任务调整顺序。用 '+s.cpu+' 个核心，你能让 '+s.tasks.length+' 个任务都准时完成吗？')+'</p>';
   const cLabel=L('Case','关卡'),cpuLabel=L('Cores','核心'),control=(a,text,k,cls='')=>btn(a,text,I(k)+'<span>'+text+'</span>','compact '+cls);
   $('bar').innerHTML='<div class="fields"><label class="scenario"><select id="case" aria-label="'+cLabel+'">'+
-    [15,1,3,4,12,18,...[2,5,6,7,8,9,10,11,13,14,16,17,19,20]].map(i=>{
+    [15,1,3,4,12,18,...allCases.filter(id=>![15,1,3,4,12,18].includes(id))].map(i=>{
       const r=Archive[i];
       const title=({15:L('The tight squeeze','分秒必争'),1:L('Warm-up','热身'),3:L('A little slack','留点余地'),4:L('Four in parallel','四核并行'),12:L('Late arrivals','迟到的任务'),18:L('The long game','长短交错')})[i];
       return opt(i,cLabel+' '+pad(i)+'  ·  '+(title||r.cpu+L(' cores / ',' 核 / ')+r.tasks.length+L(' jobs',' 项')),s.id)
@@ -241,7 +246,12 @@ function render(){
     (!original()?'<span class="small custom">'+L('Edited','已修改')+'</span>':'')+'</div><div class="tools">'+
     btn('undo',L('Undo','撤销'),I('prev')+L('Undo','撤销'),'compact undo',undoStack.length?'':'disabled')+
     control('hint',L('Hint','提示'),'bulb')+control('reset',L('Reset','重置'),'reset')+control('share',L('Share','分享'),'link','share')+'</div>';
-  renderQueue();renderPlot();renderPin();renderCompare();renderArchive();
+  const locale='?lang='+(zh?'zh':'en');
+  $('modes').innerHTML='<a class="mode" href="challenge.html'+locale+'&case='+s.id+'"><b>'+L('01 · Solo challenge','01 · 自我挑战')+'</b><span>'+L('24 puzzles · plan or prove','24 关，排出来或证明无解')+'</span></a>'+
+    '<a class="mode" href="challenge.html'+locale+'#learn"><b>'+L('02 · Learn by predicting','02 · 互动课堂')+'</b><span>'+L('Which job runs next?','猜一猜下一拍轮到谁')+'</span></a>'+
+    '<a class="mode" href="#workshop" data-action="workshop"><b>'+L('03 · Build a rule','03 · 算法工坊')+'</b><span>'+L('Test on every case','在全部关卡上统一测试')+'</span></a>'+
+    '<a class="mode" href="resources.html'+locale+'"><b>'+L('04 · Resource lab','04 · 资源调度')+'</b><span>'+L('Sites, warehouses and lines','工地、仓库和生产线')+'</span></a>';
+  renderQueue();renderPlot();renderPin();renderCompare();renderArchive();renderWorkshop();
   $('footer').innerHTML='<span>TimeLab &nbsp; / &nbsp; MingTAT</span><a href="'+repo+'">'+L('View source ↗','源代码 ↗')+'</a>';
 }
 function renderQueue(){
@@ -334,7 +344,7 @@ function syncClock(){
   const callout=$('report');
   callout.className=missed.length?'warning':'win';
   if(focusJob){
-    const [a,b,c]=s.tasks[focusJob-1],end=r.finish[focusJob-1];
+    const [a,,c]=s.tasks[focusJob-1],b=r.work[focusJob-1],end=r.finish[focusJob-1];
     callout.className='info';
     callout.innerHTML='<b>T'+focusJob+'</b> '+L('Arrives at '+a+', runs for '+b+', due at '+c+', finishes at '+end+'.','第 '+a+' 拍到达，耗时 '+b+' 拍，截止 '+c+'，完成于 '+end+'。')+
       btn('clear',L('Close','关闭'),I('close'),'bare');
@@ -353,21 +363,21 @@ function syncClock(){
     b.classList.toggle('dim',!!focusJob&&+b.dataset.ref!==focusJob);
   });
   $('events').innerHTML=s.changes.map((c,i)=>btn('remove-'+i,L('Remove change at ','移除干预 · ')+c.at,
-    't'+c.at+' · '+[c.cpu?c.cpu+L(c.cpu===1?' core':' cores',' 核'):'',c.order?L('Priority','改顺序'):''].filter(Boolean).join(' + ')+I('close'),'small')).join('');
+    't'+c.at+' · '+[c.cpu?c.cpu+L(c.cpu===1?' core':' cores',' 核'):'',c.order?L('Priority','改顺序'):'',c.extend?'T'+c.extend.id+' +'+c.extend.by:''].filter(Boolean).join(' + ')+I('close'),'small')).join('');
 }
 function renderCompare(){
   const race=policies.slice(1).map(p=>runs.manual.onTime-runs[p].onTime);
   const wins=race.filter(d=>d>0).length,ties=race.filter(d=>d===0).length,losses=race.length-wins-ties;
   $('compare').innerHTML='<div class="row"><h2>'+L('Race the algorithms','和算法比一场')+'</h2><span class="small">'+L('Select a row to replay','点选一行回放')+'</span></div>'+
-    '<div class="score head"><span>'+L('Strategy','策略')+'</span><span>'+L('On time','按时')+'</span><span>'+L('Avg. wait','平均等待')+'</span><span>'+L('Usage','利用率')+'</span><span>'+L('Ticks','总拍数')+'</span></div>'+
+    '<div class="score head"><span>'+L('Strategy','策略')+'</span><span>'+L('On time','按时')+'</span><span>'+L('Late','超时')+'</span><span>'+L('Avg. wait','平均等待')+'</span><span>'+L('Usage','利用率')+'</span><span>'+L('Ticks','总拍数')+'</span></div>'+
     policies.map(p=>{
       const r=runs[p];
       return btn('policy-'+p,label(p)+' · '+detail(p),
         '<span><b>'+label(p)+'</b><small>'+detail(p)+'</small></span>'+
-        '<span class="rating"><b>'+r.onTime+'/'+s.tasks.length+'</b><i style="--ratio:'+pct(r.onTime,s.tasks.length)+'"></i></span><span>'+r.wait.toFixed(2)+'</span><span>'+Math.round(r.util*100)+'%</span><span>'+r.makespan+'</span>'+I('arrow'),
+        '<span class="rating"><b>'+r.onTime+'/'+s.tasks.length+'</b><i style="--ratio:'+pct(r.onTime,s.tasks.length)+'"></i></span><span class="'+(r.onTime===s.tasks.length?'good':'bad')+'">'+(s.tasks.length-r.onTime)+'</span><span>'+r.wait.toFixed(2)+'</span><span>'+Math.round(r.util*100)+'%</span><span>'+r.makespan+'</span>'+I('arrow'),
         'score'+(s.p===p?' picked':''),'aria-pressed="'+(s.p===p)+'"')
     }).join('')+'<p><b>'+L('Your queue by on-time count · '+wins+' W / '+ties+' D / '+losses+' L','按准时任务数比较，你的队列 '+wins+' 胜 / '+ties+' 平 / '+losses+' 负')+'</b></p><p class="small">'+
-    L('All runs share the same jobs and core changes. Only your queue uses manual priorities. Edit the custom weights in Rules.','各组的任务和核心变动相同。只有手动队列采用你的优先级调整。可在「规则设置」中修改自定义权重。')+'</p>';
+    L('All runs get the same jobs, extensions and core changes. Only your queue uses manual priorities. Edit the custom weights in Rules.','各组的任务、延长工时和核心变动相同。只有手动队列采用你的优先级调整。可在「规则设置」中修改自定义权重。')+'</p>';
 }
 function renderArchive(){
   const record=Archive[s.id], before=Scheduler.legacy(record,oldPolicy);
@@ -380,7 +390,7 @@ function renderArchive(){
       (isOld?(missing?L('Java stopped at the first rejection. '+missing+' jobs were left unscheduled.','Java 在首次拒绝时停止，还有 '+missing+' 项未排。'):L('Java scheduled every job without interrupting a running job.','Java 在不中断任何运行中任务的情况下排完全部任务。')):L('Reconsiders ready jobs on each tick. Late jobs run to completion.','每拍重新选择已到达的任务，迟到的任务也会执行完。'))+'</p></article>';
   };
   const selects=(name,list,selected)=>'<select id="'+name+'" aria-label="'+(name==='oldPolicy'?'2016':'2026')+'">'+list.map(a=>opt(a,a.toUpperCase(),selected)).join('')+'</select>';
-  const intro=L('The 2016 Java code ran again on all 20 original files. Pick a case to compare the archived rules with a preemptive scheduler.','我用 2016 年仓库里的 Java 代码重新跑了 20 组原始数据。选一关，对比旧规则与允许抢占的新算法。');
+  const intro=L('The repository is named ProjectEuler. These challenges come from a separate scheduling experiment. The 2016 Java code ran again on all 41 original files (24 distinct workloads). Pick a case to compare the archived rules with a preemptive scheduler.','ProjectEuler 是仓库名。这里的关卡来自独立的调度实验，与官方题库无关。我用 2016 年仓库里的 Java 代码重新跑了 41 个原始文件（24 组不同的数据）。选一关，对比旧规则与允许抢占的新算法。');
   const note=s.id===15&&oldPolicy==='LLF'&&newPolicy==='llf'?
     L('At tick 4, T3 and T4 each have one tick left. T5 and T6 are due at tick 5. Modern LLF pauses the long jobs, finishes the short ones, then resumes T3 and T4. The Java run committed to the long jobs and rejected T5.','到第 4 拍，T3、T4 各剩一拍，T5、T6 却必须在第 5 拍结束时或之前完成。新版 LLF 先暂停长任务，完成两项短任务，再恢复长任务。旧版把长任务一路排到第 5 拍，排不进 T5。'):
     L('The archived scheduler sorts once, then assigns jobs in rotation. Algorithm A also tries swapping a previously placed job. The newer EDF and LLF reconsider priorities as jobs arrive.','旧程序先排序，再轮流给各核心分配任务。算法 A 还尝试与已排的任务交换。新版 EDF 和 LLF 会随任务到达重新决定优先级。');
@@ -390,7 +400,7 @@ function renderArchive(){
     '<span class="small">'+L('Original inputs only · edits excluded','仅使用原始输入，不含编辑')+'</span></div>'+
     '<div class="pair">'+display(before,L('2016 · Java replay','2016 · Java 复现'),selects('oldPolicy',['EDF','LLF','A'],oldPolicy),true)+
     display(now,L('2026 · Live run','2026 · 实时计算'),selects('newPolicy',['edf','llf'],newPolicy),false)+'</div>'+
-    '<p class="note">'+note+'</p>'+btn('try',L('Try this case','试试这一关'),L('Try this case','试试这一关')+I('arrow'),'primary');
+    '<p class="note">'+note+'</p>'+archiveEvidence(record,before,now)+btn('try',L('Try this case','试试这一关'),L('Try this case','试试这一关')+I('arrow'),'primary');
 }
 function modal(title,body,submit,apply){
   stop();syncClock();
@@ -424,7 +434,11 @@ function edit(id){
     L('Apply','应用'),fd=>{
       const row=['arrival','work','due'].map(k=>Number(fd.get(k)));
       commit(()=>{
-        if(id) s.tasks[id-1]=row;
+        if(id){
+          s.tasks[id-1]=row;
+          for(const c of s.changes)if(c.extend?.id===id&&c.at<row[0])delete c.extend;
+          s.changes=s.changes.filter(c=>c.extend||c.cpu||c.order);
+        }
         else addJob(row);
       });
     });
@@ -449,22 +463,35 @@ function intervene(){
   modal(L('Change the plan','中途干预'),'<p>'+L('Pick a tick. Change the number of available cores or send one job to the front of your queue. Changes last until replaced.','选择生效时刻。调整可用核心数，或让一个任务插到队首。变更一直生效，直到下一次同类调整。')+'</p>'+
     number('when',L('At tick','生效时刻'),target,0,runs[s.p].makespan-1)+
     '<label>'+L('Available cores','可用核心')+'<select name="count">'+opt(0,L('Keep current','保持不变'),0)+Array.from({length:12},(_,i)=>opt(i+1,i+1)).join('')+'</select></label>'+
-    '<label>'+L('Top priority · switches to your queue','最高优先级 · 将切换到手动队列')+'<select name="first">'+opt(0,L('No change','保持不变'),0)+
+    '<label>'+L('Top priority · manual queue only','最高优先级 · 只影响手动队列')+'<select name="first">'+opt(0,L('No change','保持不变'),0)+
     (s.tasks.length<40?opt(-1,L('New urgent job · 1 tick, due next tick','新增紧急任务 · 耗时 1 拍，下拍到期')):'')+
     ids(s.tasks).map(i=>opt(i,'T'+i)).join('')+'</select></label>'+
+    '<div class="numbers"><label>'+L('Extend job','延长任务')+'<select name="extend">'+opt(0,L('None','无'),0)+ids(s.tasks).map(i=>opt(i,'T'+i)).join('')+'</select></label>'+
+    number('extra',L('Extra ticks','新增拍数'),1,1,40)+'</div><p class="small">'+
+    L('Extra work becomes known at the selected tick. If a competing rule already finished the job, it receives a follow-up at that tick.','新增工作量从指定时刻才生效。其他策略如果已完成这项任务，会在该拍收到追加工作。')+'</p>'+
     '<div class="late" id="error" role="alert"></div>',L('Simulate change','模拟变化'),fd=>{
       const tick=+fd.get('when'),cpu=+fd.get('count'),id=+fd.get('first');
-      if(!cpu&&!id){$('error').textContent=L('Choose at least one change.','请至少选择一种变化。');return false}
-      if(tick&&!s.changes.some(c=>c.at===tick)&&s.changes.length>=30){$('error').textContent=L('Remove a change first.','请先移除一项干预。');return false}
+      const more=+fd.get('extend'),by=+fd.get('extra');
+      if(more&&(!valid(by,1,40)||s.tasks[more-1][0]>tick||runs[s.p].finish[more-1]<=tick)){
+        $('error').textContent=L('Extend a job that has arrived and is unfinished at that tick.','请选择在该拍已经到达且未结束的任务。');return false
+      }
+      if(more&&s.changes.some(c=>c.at===tick&&c.extend)){
+        $('error').textContent=L('Remove the previous extension at that tick first.','请先移除该拍已有的延长事件。');return false
+      }
+      if(id>0&&s.p!=='manual'){
+        $('error').textContent=L('To change manual priorities, first select Your queue.','请先切换到手动队列再调整优先级。');return false
+      }
+      if(!cpu&&!id&&!more){$('error').textContent=L('Choose at least one change.','请至少选择一种变化。');return false}
+      if((tick||more)&&!s.changes.some(c=>c.at===tick)&&s.changes.length>=30){$('error').textContent=L('Remove a change first.','请先移除一项干预。');return false}
       if(id===-1&&tick>99){$('error').textContent=L('New jobs can arrive up to tick 99.','新增任务最晚在第 99 拍到达。');return false}
       commit(()=>{
         pos=tick;
         const change={};
         if(cpu)change.cpu=cpu;
+        if(more)change.extend={id:more,by};
         if(id){
           const first=id===-1?addJob([tick,1,tick+1]):id;
           change.order=[first,...at(tick).order.filter(x=>x!==first)];
-          s.p='manual';
         }
         eventChange(change);
       },true);
@@ -550,6 +577,8 @@ document.addEventListener('click',e=>{
     case 'close':$('box').close();break;
     case 'home':go('bar');break;
     case 'history':go('archive');break;
+    case 'workshop':go('workshop');break;
+    case 'benchmark':benchmark();break;
     case 'hint':hint();break;
     case 'pin':pin=snapshot();renderPin();break;
     case 'unpin':pin=null;renderPin();break;
@@ -561,11 +590,16 @@ document.addEventListener('click',e=>{
     case 'add':edit();break;
     case 'case':selectCase(i);go('archive');break;
     case 'try':if(!original()||s.changes.length||!same(s.order,ids(s.tasks))||s.p!=='manual')selectCase(s.id);go('bar');break;
-    case 'nextcase':selectCase(s.id%20+1);go('bar');break;
+    case 'nextcase':selectCase(s.id%allCases.length+1);go('bar');break;
     case 'delete':{
       $('box').close();
       const renumber=list=>list.filter(x=>x!==i).map(x=>x>i?x-1:x);
-      commit(()=>{s.tasks.splice(i-1,1);jobKeys.splice(i-1,1);s.order=renumber(s.order);for(const c of s.changes)if(c.order)c.order=renumber(c.order)});
+      commit(()=>{s.tasks.splice(i-1,1);jobKeys.splice(i-1,1);s.order=renumber(s.order);for(const c of s.changes){
+        if(c.order)c.order=renumber(c.order);
+        if(c.extend?.id===i)delete c.extend;
+        else if(c.extend?.id>i)c.extend.id--;
+      }
+      s.changes=s.changes.filter(c=>c.order||c.cpu||c.extend)});
       break;
     }
     case 'solve':$('box').close();seek(0);moveOrder([1,2,5,6,3,4]);break;
@@ -590,7 +624,7 @@ document.addEventListener('click',e=>{
 document.addEventListener('change',e=>{
   const {id,value}=e.target;
   if(id==='case')selectCase(+value);
-  if(id==='cores')commit(()=>{s.cpu=+value;s.changes=s.changes.filter(c=>c.order).map(c=>({at:c.at,order:c.order}))});
+  if(id==='cores')commit(()=>{s.cpu=+value;s.changes=s.changes.filter(c=>c.order||c.extend).map(({at,order,extend})=>({at,order,extend}))});
   if(id==='policy')changePolicy(value);
   if(id==='oldPolicy'){oldPolicy=value;renderArchive()}
   if(id==='newPolicy'){newPolicy=value;renderArchive()}
@@ -637,3 +671,53 @@ $('queue').addEventListener('pointercancel',e=>{if(e.pointerType!=='mouse')endDr
 window.addEventListener('hashchange',()=>{stop();pos=0;focusJob=null;loadHash();render()});
 loadHash();render();
 if(location.hash==='#archive')go('archive');
+if(location.hash==='#workshop')go('workshop');
+
+function archiveEvidence(record, before, now){
+  const blob=origin2016.replace('/tree/','/blob/')+'/';
+  const link=(url,title)=>'<a target="_blank" rel="noopener" href="'+url+'">'+title+' ↗</a>';
+  const line=record[oldPolicy].line;
+  const runner=blob+'src/com/rts/scheduling/TestScheduling.java';
+  const fmt=x=>x===null?L('Not assigned','未排入'):String(x);
+  const row=t=>t?.filter(Boolean).map(i=>'T'+i).join(' · ')||'—';
+  const length=Math.max(before.makespan,now.makespan);
+  let tick=0;
+  while(tick<length&&same(before.ticks[tick],now.ticks[tick]))tick++;
+  const delta=tick===length?L('Both traces put the same job on each core at every tick.','每一拍在各核心上的任务都相同。'):
+    L('First difference at tick ','首次不同在第 ')+tick+L(' · Java ',' 拍 · Java ')+row(before.ticks[tick])+L(' · Live ',' · 新版 ')+row(now.ticks[tick]);
+  return '<details class="evidence"><summary>'+L('Compare every finish and verify the source','逐项核对完成时间和原始记录')+'</summary>'+
+    '<p>'+delta+'</p><div class="matrix"><table><thead><tr>'+
+    [L('Task','任务'),L('Release','到达'),L('Work','耗时'),L('Due','截止'),'2016 '+oldPolicy,'2026 '+newPolicy.toUpperCase()].map(t=>'<th scope="col">'+t+'</th>').join('')+
+    '</tr></thead><tbody>'+record.tasks.map((j,i)=>'<tr><td>T'+(i+1)+'</td>'+j.map(x=>'<td>'+x+'</td>').join('')+
+    '<td>'+fmt(before.finish[i])+'</td><td class="'+(now.finish[i]>j[2]?'bad':'good')+'">'+fmt(now.finish[i])+'</td></tr>').join('')+'</tbody></table></div>'+
+    '<p>'+L('Other files with the same inputs','数据相同的其他文件')+' · '+((record.also||[]).map(f=>link(blob+f,f)).join(' · ')||'—')+'</p>'+
+    '<p>'+L('The 2016 log file is empty. TestScheduling disables logging. The transcript below is a fresh run of the archived Java code on 41 original files, with identical workloads grouped into 24 cases.','2016 年的日志文件是空的，TestScheduling 关闭了日志。下面的记录由旧 Java 源码重新运行 41 个文件产生。输入相同的文件合并后共 24 关。')+'</p>'+
+    '<p class="small">'+link(blob+'log/log.txt',L('2016 empty log','2016 空日志'))+' · '+link(runner+'#L14','TestScheduling.java')+' · '+
+    link(blob+'src/com/rts/scheduling/Scheduling.java#L'+({A:110,LLF:198,EDF:285}[oldPolicy]),'Java '+oldPolicy)+' · '+
+    link(repo+'/blob/master/docs/java-replay.txt#L'+line+'-L'+(line+record.cpu),L('2026 Java transcript','2026 复跑记录'))+' · '+
+    link(repo+'/blob/master/docs/engine.js',L('New engine','新引擎'))+'</p>'+
+    '<h3>'+L('Why the old per-file timings grow','旧版的逐文件耗时为什么会越跑越长')+'</h3><p>'+
+    L('TestScheduling keeps a running sum across files, then divides by 1,000 for each file. Suppose two files each take 10 ms for 1,000 runs. The second line shows 0.020 ms, twice its actual 0.010 ms. The overall average uses the total run count. ','TestScheduling 把不同文件的耗时一直累加，每个文件却都除以 1,000。假设两个文件各跑 1,000 次都花了 10 毫秒，第二行会显示 0.020 毫秒，实际单次均值为 0.010 毫秒。最后的总平均使用了全部运行次数。')+
+    link(runner+'#L67-L120',L('Inspect the loop','查看计时循环'))+' · '+link(repo+'/blob/master/tools/benchmark.js',L('Separate case timings','新版逐关计时'))+'</p></details>';
+}
+function renderWorkshop(){
+  $('workshop').innerHTML='<div class="kicker">OPEN LAB　/　24</div><h2>'+L('Run your own scheduling rule','让自己的算法参加比赛')+'</h2><p>'+
+    L('Change the weights in Rules above. Compare the arrow-function example below with your own rule and the built-ins. The benchmark reuses the original cases and your current quantum and preemption setting. Manual orders, edited jobs and interventions are excluded.','在上方规则设置中调整权重，再对照内置策略和下方的扩展示例。批量测试使用全部原始关卡及当前时间片和抢占设置，排除手动调序、编辑和干预。')+'</p>'+
+    '<pre><code>srtf: {\n  name: ["Shortest remaining time", "最短剩余时间"],\n  preempt: true,\n  score: job =&gt; job.left\n}</code></pre><div class="pinbuttons">'+
+    btn('benchmark',L('Run all 24 cases','测试全部 24 关'),L('Run all 24 cases','测试全部 24 关'),'primary')+
+    '<a href="'+repo+'/blob/master/docs/policies.js" target="_blank" rel="noopener">policies.js ↗</a><a href="'+repo+'/blob/master/README.md#add-a-rule" target="_blank" rel="noopener">'+L('Contributor guide ↗','添加算法教程 ↗')+'</a></div><div id="benchresults" aria-live="polite"></div>';
+}
+function benchmark(){
+ const results=policies.slice(1).map(policy=>{
+   const runs=Object.values(Archive).map(({tasks,cpu})=>Scheduler.run(tasks,cpu,policy,{weights:s.w,preempt:s.pre,quantum:s.q}));
+   const count=runs.reduce((n,r)=>n+r.finish.length,0);
+   const total=runs.reduce((n,r)=>n+r.onTime,0);
+   const wait=runs.reduce((n,r)=>n+r.wait*r.finish.length,0)/count;
+   const complete=runs.filter(r=>r.onTime===r.finish.length).length;
+   const busy=runs.reduce((n,r)=>n+r.work.reduce((a,b)=>a+b,0),0);
+   const capacity=runs.reduce((n,r)=>n+r.ticks.reduce((a,b)=>a+b.length,0),0);
+   return '<tr><td>'+label(policy)+'</td><td>'+complete+' / '+runs.length+'</td><td>'+total+' / '+count+'</td><td>'+(count-total)+'</td><td>'+wait.toFixed(2)+'</td><td>'+(100*busy/capacity).toFixed(1)+'%</td></tr>';
+ });
+ $('benchresults').innerHTML='<div class="matrix"><table><thead><tr>'+[L('Rule','策略'),L('All on time','全部准时关卡'),L('On time','准时'),L('Missed','逾期'),L('Mean wait','平均等待'),L('Usage','利用率')].map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+results.join('')+'</tbody></table></div>';
+}
+
