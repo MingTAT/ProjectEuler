@@ -247,7 +247,7 @@ function render(){
     btn('undo',L('Undo','撤销'),I('prev')+L('Undo','撤销'),'compact undo',undoStack.length?'':'disabled')+
     control('hint',L('Hint','提示'),'bulb')+control('reset',L('Reset','重置'),'reset')+control('share',L('Share','分享'),'link','share')+'</div>';
   const locale='?lang='+(zh?'zh':'en');
-  $('modes').innerHTML='<a class="mode" href="challenge.html'+locale+'&case='+s.id+'"><b>'+L('01 · Solo challenge','01 · 自我挑战')+'</b><span>'+L('24 puzzles · plan or prove','24 关，排出来或证明无解')+'</span></a>'+
+  $('modes').innerHTML='<a class="mode" href="challenge.html'+locale+'&case='+s.id+'"><b>'+L('01 · Solo challenge','01 · 自我挑战')+'</b><span>'+L('24 originals · daily · replay','24 道原题、每日挑战与复盘')+'</span></a>'+
     '<a class="mode" href="challenge.html'+locale+'#learn"><b>'+L('02 · Learn by predicting','02 · 互动课堂')+'</b><span>'+L('Which job runs next?','猜一猜下一拍轮到谁')+'</span></a>'+
     '<a class="mode" href="#workshop" data-action="workshop"><b>'+L('03 · Build a rule','03 · 算法工坊')+'</b><span>'+L('Test on every case','在全部关卡上统一测试')+'</span></a>'+
     '<a class="mode" href="resources.html'+locale+'"><b>'+L('04 · Resource lab','04 · 资源调度')+'</b><span>'+L('Sites, warehouses and lines','工地、仓库和生产线')+'</span></a>';
